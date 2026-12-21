@@ -1524,8 +1524,9 @@ export class MagicString {
   }
 
   /**
-   * Whether the original range [start, end) has had any of its characters
-   * removed, or starts or ends inside content that was overwritten.
+   * The first chunk that keeps the original range [start, end) from being
+   * replaced: one whose characters were removed, or whose replacement content
+   * the range starts or ends inside. `null` when the range can be replaced.
    * `replace`/`replaceAll` search `original`, so a match can land on text
    * that is no longer in the output - overwriting it would resurrect the
    * removed characters, and a match boundary inside a replacement has no
@@ -1536,9 +1537,9 @@ export class MagicString {
    *
    * @internal
    */
-  _skipEditedContent(start: number, end: number): number {
+  _findBlockingChunk(start: number, end: number): Chunk | null {
     if (!this._hasEdited)
-      return -1
+      return null
     const chunkIndex = this.chunkIndex!
     // An overwrite spanning several chunks stores its replacement on the first
     // and empties the rest. One of those emptied chunks still stands for that
@@ -1566,7 +1567,7 @@ export class MagicString {
           && atBoundary.contentLength === 0
           && !isEmptiedTail(previous)
         ) {
-          return atBoundary.end
+          return atBoundary
         }
       }
     }
@@ -1581,9 +1582,7 @@ export class MagicString {
         && chunk.contentLength !== 0
         && (start > chunk.start || end < chunk.end)
       ) {
-        return chunk.start <= start
-          ? chunk.end
-          : 0
+        return chunk
       }
       // A chunk emptied by an overwrite spanning several chunks is not removed:
       // the replacement on the first of them stands for it. So it counts as
@@ -1594,9 +1593,7 @@ export class MagicString {
         chunk.contentLength === 0
         && (chunk.replacedFrom < start || !isEmptiedTail(chunk))
       ) {
-        return chunk.start <= start
-          ? chunk.end
-          : 0
+        return chunk
       }
       chunk = chunkIndex.getByStart(chunk.end)
     }
@@ -1606,11 +1603,12 @@ export class MagicString {
     // chunk whose replacement started earlier and still reaches it
     const after = chunkIndex.findContaining(end)
     if (after && isEmptiedTail(after)) {
-      return after.start <= start
-        ? after.end
-        : 0
+      // a later match may still cover the replacement whole from its first chunk
+      return after.replacedFrom > start
+        ? chunkIndex.getByStart(after.replacedFrom)!
+        : after
     }
-    return -1
+    return null
   }
 
   /** @internal */
@@ -1652,22 +1650,28 @@ export class MagicString {
           : replacement(match[0], ...match.slice(1), index, str, match.groups)
       }
     }
-    // Returns -1 once a surviving match has been handled, or the next search
-    // index (> match.index) to resume from when a match overlaps edited/removed
-    // content, so surviving matches overlapping the skipped range are not missed.
+    // Returns -1 once a surviving match has been handled, or the index to resume
+    // searching from (> match.index) when the match overlaps edited/removed content
     const replaceMatch = (match: RegExpMatchArray, unicode: boolean): number => {
       /* v8 ignore next 2 -- `match.index` is always defined for matches from `exec`/`matchAll` */
       if (match.index == null)
         return 0
 
       const matched = match[0]
-      if (this._hasEdited) {
-        const skipTo = this._skipEditedContent(match.index, match.index + matched.length)
-        if (skipTo !== -1) {
-          return skipTo > match.index
-            ? skipTo
-            : advanceRegexIndex(original, match.index, unicode)
-        }
+      const blocking = this._findBlockingChunk(match.index, match.index + matched.length)
+      if (blocking) {
+        // Resume at the content that blocked the match rather than one character
+        // on: a greedy pattern would rescan the same text from every position.
+        // A replacement can still be matched whole, removed text cannot
+        let resume = blocking.start > match.index && blocking.contentLength !== 0
+          ? blocking.start
+          : blocking.end
+        // A sticky regexp only matches where the previous match ended
+        if (searchValue.sticky)
+          resume = match.index + Math.max(matched.length, 1)
+        // A unicode regexp moves a `lastIndex` inside a surrogate pair back to the
+        // start of the pair, which would find the same match again forever
+        return advanceRegexIndex(original, resume - 1, unicode)
       }
 
       const nextReplacement = getReplacement(match, match.index, original)
@@ -1751,12 +1755,11 @@ export class MagicString {
     // are still found
     let index = original.indexOf(string)
     while (index !== -1) {
-      const skipTo = this._skipEditedContent(index, index + string.length)
-      if (skipTo !== -1) {
-        const nextIndex = skipTo > index
-          ? skipTo
-          : index + 1
-        index = original.indexOf(string, nextIndex)
+      const blocking = this._findBlockingChunk(index, index + string.length)
+      if (blocking) {
+        index = original.indexOf(string, blocking.start > index
+          ? index + 1
+          : blocking.end)
         continue
       }
 
@@ -1806,7 +1809,7 @@ export class MagicString {
       for (let index = 0; index <= original.length; index += 1) {
         // an empty match inside removed content is not in the output, so skip it
         // and leave the replacer uncalled, as the regexp path does
-        if (this._skipEditedContent(index, index) !== -1)
+        if (this._findBlockingChunk(index, index))
           continue
 
         const _replacement
@@ -1822,12 +1825,11 @@ export class MagicString {
 
     let index = original.indexOf(string)
     while (index !== -1) {
-      const skipTo = this._skipEditedContent(index, index + stringLength)
-      if (skipTo !== -1) {
-        const nextIndex = skipTo > index
-          ? skipTo
-          : index + 1
-        index = original.indexOf(string, nextIndex)
+      const blocking = this._findBlockingChunk(index, index + stringLength)
+      if (blocking) {
+        index = original.indexOf(string, blocking.start > index
+          ? index + 1
+          : blocking.end)
         continue
       }
 

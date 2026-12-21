@@ -1,4 +1,4 @@
-import { assert, describe, it } from 'vitest'
+import { assert, describe, it, vi } from 'vitest'
 import { IntegrityCheckingMagicString as MagicString } from '../__utils/IntegrityCheckingMagicString.ts'
 
 describe('magicString', () => {
@@ -470,13 +470,48 @@ describe('magicString', () => {
       assert.strictEqual(new MagicString('aaa').remove(0, 1).replace(/aa/g, 'X').toString(), 'X')
       assert.strictEqual(new MagicString('foo bar').remove(0, 1).replace(/\w+/, 'X').toString(), 'X bar')
       assert.strictEqual(new MagicString('ab ab ab').remove(0, 1).remove(3, 4).replace(/ab/, 'X').toString(), 'b b X')
-      assert.strictEqual(new MagicString('abcd').remove(2, 3).replace(/abc|b/, 'X').toString(), 'aXd')
       // Match starting before an edited/removed chunk whose tail hits it still steps forward cleanly
       assert.strictEqual(new MagicString('aaab').remove(2, 3).replace('aa', 'X').toString(), 'Xb')
       assert.strictEqual(new MagicString('aabc').overwrite(1, 3, 'Z').replace('aa', 'X').toString(), 'aZc')
       // Multi-chunk overwrite tail hit by a shorter match
       const multi = new MagicString('abaa').appendLeft(2, '').overwrite(1, 3, 'Z')
       assert.strictEqual(multi.replace('ab', 'X').toString(), 'aZa')
+    })
+
+    it('resumes after a surrogate pair split by an edit', () => {
+      for (const flags of ['u', 'gu', 'v', 'gv']) {
+        const regex = new RegExp('.', flags)
+        const expected = flags.includes('g')
+          ? '\uDE00XX'
+          : '\uDE00Xb'
+        assert.strictEqual(new MagicString('\u{1F600}ab').remove(0, 1).replace(regex, 'X').toString(), expected)
+      }
+      assert.strictEqual(new MagicString('\u{1F600}ab').remove(1, 2).replace(/./gu, 'X').toString(), '\uD83DXX')
+      assert.strictEqual(new MagicString('a\u{1F600}b').overwrite(0, 2, 'Z').replace(/./gu, 'X').toString(), 'Z\uDE00X')
+    })
+
+    it('matches a replacement whole after a match that ended inside it', () => {
+      assert.strictEqual(new MagicString('abcd').overwrite(1, 3, 'Z').replace(/ab|bc/, 'X').toString(), 'aXd')
+      const multi = new MagicString('abcd').appendLeft(2, '').overwrite(1, 3, 'Z')
+      assert.strictEqual(multi.replace(/ab|bc/, 'X').toString(), 'aXd')
+    })
+
+    it('does not move a sticky regexp past text that does not match', () => {
+      assert.strictEqual(new MagicString('acaa').remove(0, 2).replace(/a/y, 'X').toString(), 'aa')
+      assert.strictEqual(new MagicString('acaa').remove(0, 2).replace(/a/gy, 'X').toString(), 'aa')
+    })
+
+    it('does not rescan a greedy match from every position', () => {
+      const original = `${'a'.repeat(1000)}b`
+      const exec = vi.spyOn(RegExp.prototype, 'exec')
+      try {
+        assert.strictEqual(new MagicString(original).remove(999, 1000).replace(/a+/g, 'X').toString(), `${'a'.repeat(999)}b`)
+        assert.strictEqual(new MagicString(original).overwrite(999, 1001, 'Z').replace(/a+/g, 'X').toString(), `${'a'.repeat(999)}Z`)
+        assert.ok(exec.mock.calls.length < 10, `expected a handful of exec calls, got ${exec.mock.calls.length}`)
+      }
+      finally {
+        exec.mockRestore()
+      }
     })
   })
 })
