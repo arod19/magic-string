@@ -460,5 +460,23 @@ describe('magicString', () => {
       assert.strictEqual(new MagicString('').replaceAll('', 'b').toString(), ''.replaceAll('', 'b'))
       assert.strictEqual(new MagicString('').replaceAll(/x*/g, 'b').toString(), ''.replaceAll(/x*/g, 'b'))
     })
+
+    it('replaces a surviving match overlapping a skipped removed or edited match', () => {
+      assert.strictEqual(new MagicString('aaa').remove(0, 1).replace('aa', 'X').toString(), 'X')
+      assert.strictEqual(new MagicString('foo\n\n\nbar').remove(3, 4).replace('\n\n', '\n').toString(), 'foo\nbar')
+      assert.strictEqual(new MagicString('aaa').overwrite(0, 1, '').replace('aa', 'X').toString(), 'X')
+      assert.strictEqual(new MagicString('baaa').overwrite(0, 2, 'Z').replace('aa', 'X').toString(), 'ZX')
+      assert.strictEqual(new MagicString('aaa').remove(0, 1).replace(/aa/, 'X').toString(), 'X')
+      assert.strictEqual(new MagicString('aaa').remove(0, 1).replace(/aa/g, 'X').toString(), 'X')
+      assert.strictEqual(new MagicString('foo bar').remove(0, 1).replace(/\w+/, 'X').toString(), 'X bar')
+      assert.strictEqual(new MagicString('ab ab ab').remove(0, 1).remove(3, 4).replace(/ab/, 'X').toString(), 'b b X')
+      assert.strictEqual(new MagicString('abcd').remove(2, 3).replace(/abc|b/, 'X').toString(), 'aXd')
+      // Match starting before an edited/removed chunk whose tail hits it still steps forward cleanly
+      assert.strictEqual(new MagicString('aaab').remove(2, 3).replace('aa', 'X').toString(), 'Xb')
+      assert.strictEqual(new MagicString('aabc').overwrite(1, 3, 'Z').replace('aa', 'X').toString(), 'aZc')
+      // Multi-chunk overwrite tail hit by a shorter match
+      const multi = new MagicString('abaa').appendLeft(2, '').overwrite(1, 3, 'Z')
+      assert.strictEqual(multi.replace('ab', 'X').toString(), 'aZa')
+    })
   })
 })

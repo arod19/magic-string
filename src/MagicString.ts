@@ -1536,9 +1536,9 @@ export class MagicString {
    *
    * @internal
    */
-  _hasEditedContent(start: number, end: number): boolean {
+  _skipEditedContent(start: number, end: number): number {
     if (!this._hasEdited)
-      return false
+      return -1
     const chunkIndex = this.chunkIndex!
     // An overwrite spanning several chunks stores its replacement on the first
     // and empties the rest. One of those emptied chunks still stands for that
@@ -1566,7 +1566,7 @@ export class MagicString {
           && atBoundary.contentLength === 0
           && !isEmptiedTail(previous)
         ) {
-          return true
+          return atBoundary.end
         }
       }
     }
@@ -1581,7 +1581,9 @@ export class MagicString {
         && chunk.contentLength !== 0
         && (start > chunk.start || end < chunk.end)
       ) {
-        return true
+        return chunk.start <= start
+          ? chunk.end
+          : 0
       }
       // A chunk emptied by an overwrite spanning several chunks is not removed:
       // the replacement on the first of them stands for it. So it counts as
@@ -1592,7 +1594,9 @@ export class MagicString {
         chunk.contentLength === 0
         && (chunk.replacedFrom < start || !isEmptiedTail(chunk))
       ) {
-        return true
+        return chunk.start <= start
+          ? chunk.end
+          : 0
       }
       chunk = chunkIndex.getByStart(chunk.end)
     }
@@ -1601,7 +1605,12 @@ export class MagicString {
     // match at that boundary). In every case `end` lands inside an emptied
     // chunk whose replacement started earlier and still reaches it
     const after = chunkIndex.findContaining(end)
-    return !!after && isEmptiedTail(after)
+    if (after && isEmptiedTail(after)) {
+      return after.start <= start
+        ? after.end
+        : 0
+    }
+    return -1
   }
 
   /** @internal */
@@ -1643,20 +1652,27 @@ export class MagicString {
           : replacement(match[0], ...match.slice(1), index, str, match.groups)
       }
     }
-    // Returns true once a surviving match has been handled, so a non-global
-    // search can stop at the first match still present in the output.
-    const replaceMatch = (match: RegExpMatchArray): boolean => {
+    // Returns -1 once a surviving match has been handled, or the next search
+    // index (> match.index) to resume from when a match overlaps edited/removed
+    // content, so surviving matches overlapping the skipped range are not missed.
+    const replaceMatch = (match: RegExpMatchArray, unicode: boolean): number => {
       /* v8 ignore next 2 -- `match.index` is always defined for matches from `exec`/`matchAll` */
       if (match.index == null)
-        return false
+        return 0
 
       const matched = match[0]
-      if (this._hasEdited && this._hasEditedContent(match.index, match.index + matched.length))
-        return false
+      if (this._hasEdited) {
+        const skipTo = this._skipEditedContent(match.index, match.index + matched.length)
+        if (skipTo !== -1) {
+          return skipTo > match.index
+            ? skipTo
+            : advanceRegexIndex(original, match.index, unicode)
+        }
+      }
 
       const nextReplacement = getReplacement(match, match.index, original)
       if (nextReplacement === matched)
-        return true
+        return -1
 
       if (matched.length === 0) {
         // a zero-length match spans no characters, so there is no range to
@@ -1667,7 +1683,7 @@ export class MagicString {
       else {
         this._update(match.index - this.offset, match.index + matched.length - this.offset, nextReplacement, false, true)
       }
-      return true
+      return -1
     }
 
     if (searchValue.global) {
@@ -1685,8 +1701,11 @@ export class MagicString {
         const unicode = regex.unicode || regex.flags.includes('v')
         let match = regex.exec(original)
         while (match !== null) {
-          replaceMatch(match)
-          if (match[0].length === 0) {
+          const skipTo = replaceMatch(match, unicode)
+          if (skipTo !== -1) {
+            regex.lastIndex = skipTo
+          }
+          else if (match[0].length === 0) {
             regex.lastIndex = advanceRegexIndex(original, regex.lastIndex, unicode)
           }
           match = regex.exec(original)
@@ -1694,20 +1713,29 @@ export class MagicString {
       }
       else {
         for (const match of original.matchAll(searchValue)) {
-          replaceMatch(match)
+          replaceMatch(match, false)
         }
       }
     }
     else {
       // `.match` respects a custom `Symbol.match`, so keep using it for the
-      // first match; only when that match sits on removed content fall back to
-      // scanning for the next match still present in the output
+      // first match; only when that match sits on edited/removed content fall back
+      // to scanning from the next eligible position for a surviving match
       const match = original.match(searchValue)
-      if (match && !replaceMatch(match)) {
-        const global = new RegExp(searchValue.source, `${searchValue.flags}g`)
-        for (const next of original.matchAll(global)) {
-          if (replaceMatch(next))
-            break
+      if (match) {
+        const unicode = searchValue.unicode || searchValue.flags.includes('v')
+        const firstSkip = replaceMatch(match, unicode)
+        if (firstSkip !== -1) {
+          const global = new RegExp(searchValue.source, `${searchValue.flags}g`)
+          global.lastIndex = firstSkip
+          let next = global.exec(original)
+          while (next !== null) {
+            const skipTo = replaceMatch(next, unicode)
+            if (skipTo === -1)
+              break
+            global.lastIndex = skipTo
+            next = global.exec(original)
+          }
         }
       }
     }
@@ -1718,12 +1746,17 @@ export class MagicString {
   _replaceString(string: string, replacement: string | ReplacementFunction): this {
     const { original } = this
 
-    // skip occurrences whose characters have been removed, so the first match
-    // still present in the output is the one replaced
+    // skip occurrences whose characters have been removed or split by an edit,
+    // advancing to the next eligible position so surviving overlapping matches
+    // are still found
     let index = original.indexOf(string)
     while (index !== -1) {
-      if (this._hasEditedContent(index, index + string.length)) {
-        index = original.indexOf(string, index + string.length)
+      const skipTo = this._skipEditedContent(index, index + string.length)
+      if (skipTo !== -1) {
+        const nextIndex = skipTo > index
+          ? skipTo
+          : index + 1
+        index = original.indexOf(string, nextIndex)
         continue
       }
 
@@ -1773,7 +1806,7 @@ export class MagicString {
       for (let index = 0; index <= original.length; index += 1) {
         // an empty match inside removed content is not in the output, so skip it
         // and leave the replacer uncalled, as the regexp path does
-        if (this._hasEditedContent(index, index))
+        if (this._skipEditedContent(index, index) !== -1)
           continue
 
         const _replacement
@@ -1787,13 +1820,16 @@ export class MagicString {
       return this
     }
 
-    for (
-      let index = original.indexOf(string);
-      index !== -1;
-      index = original.indexOf(string, index + stringLength)
-    ) {
-      if (this._hasEditedContent(index, index + stringLength))
+    let index = original.indexOf(string)
+    while (index !== -1) {
+      const skipTo = this._skipEditedContent(index, index + stringLength)
+      if (skipTo !== -1) {
+        const nextIndex = skipTo > index
+          ? skipTo
+          : index + 1
+        index = original.indexOf(string, nextIndex)
         continue
+      }
 
       const previous = original.slice(index, index + stringLength)
       const _replacement
@@ -1802,6 +1838,8 @@ export class MagicString {
           : expandReplacement(replacement, previous, index, original, [], undefined)
       if (previous !== _replacement)
         this.overwrite(index - this.offset, index + stringLength - this.offset, _replacement)
+
+      index = original.indexOf(string, index + stringLength)
     }
 
     return this
