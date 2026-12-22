@@ -168,6 +168,11 @@ describe('magicString', () => {
   })
 
   describe('trimLines', () => {
+    it('trims Unicode line terminators only at the edges', () => {
+      const s = new MagicString('\u2028\n a\u2029b \r\u2029')
+      assert.equal(s.trimLines().toString(), ' a\u2029b ')
+    })
+
     it('should trim original content', () => {
       const s = new MagicString('\n\n   abcdefghijkl   \n\n')
 

@@ -97,6 +97,11 @@ describe('bundle', () => {
       assert.equal(b.toString(), ';   abc')
     })
 
+    it('trims Unicode line terminators only at the edges', () => {
+      const s = new Bundle({ intro: '\u2028' }).append('\n a\u2029b \r\u2029')
+      assert.equal(s.trimLines().toString(), ' a\u2029b ')
+    })
+
     it('should trim empty lines with trimLines', () => {
       const b = new Bundle()
 
