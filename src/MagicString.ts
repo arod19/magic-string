@@ -1757,7 +1757,9 @@ export class MagicString {
     while (index !== -1) {
       const blocking = this._findBlockingChunk(index, index + string.length)
       if (blocking) {
-        index = original.indexOf(string, blocking.start > index
+        // any later occurrence reaching removed text is blocked by it too, while a
+        // replacement could still be covered whole from the next occurrence
+        index = original.indexOf(string, blocking.start > index && blocking.contentLength !== 0
           ? index + 1
           : blocking.end)
         continue
@@ -1827,7 +1829,9 @@ export class MagicString {
     while (index !== -1) {
       const blocking = this._findBlockingChunk(index, index + stringLength)
       if (blocking) {
-        index = original.indexOf(string, blocking.start > index
+        // any later occurrence reaching removed text is blocked by it too, while a
+        // replacement could still be covered whole from the next occurrence
+        index = original.indexOf(string, blocking.start > index && blocking.contentLength !== 0
           ? index + 1
           : blocking.end)
         continue

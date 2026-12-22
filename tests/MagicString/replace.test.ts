@@ -513,5 +513,19 @@ describe('magicString', () => {
         exec.mockRestore()
       }
     })
+
+    it('does not retry a search string at every position before removed text', () => {
+      const original = 'a'.repeat(1000)
+      const search = 'a'.repeat(501)
+      const indexOf = vi.spyOn(String.prototype, 'indexOf')
+      try {
+        assert.strictEqual(new MagicString(original).remove(500, 501).replace(search, 'X').toString(), 'a'.repeat(999))
+        assert.strictEqual(new MagicString(original).remove(500, 501).replaceAll(search, 'X').toString(), 'a'.repeat(999))
+        assert.ok(indexOf.mock.calls.length < 10, `expected a handful of indexOf calls, got ${indexOf.mock.calls.length}`)
+      }
+      finally {
+        indexOf.mockRestore()
+      }
+    })
   })
 })
