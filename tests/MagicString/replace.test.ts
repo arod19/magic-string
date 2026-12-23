@@ -514,14 +514,17 @@ describe('magicString', () => {
       }
     })
 
-    it('does not retry a search string at every position before removed text', () => {
+    it('does not retry a search string at every position before removed or overwritten text', () => {
       const original = 'a'.repeat(1000)
       const search = 'a'.repeat(501)
       const indexOf = vi.spyOn(String.prototype, 'indexOf')
       try {
         assert.strictEqual(new MagicString(original).remove(500, 501).replace(search, 'X').toString(), 'a'.repeat(999))
         assert.strictEqual(new MagicString(original).remove(500, 501).replaceAll(search, 'X').toString(), 'a'.repeat(999))
-        assert.ok(indexOf.mock.calls.length < 10, `expected a handful of indexOf calls, got ${indexOf.mock.calls.length}`)
+        assert.strictEqual(new MagicString(original).overwrite(498, 999, 'Z').replace('a'.repeat(499), 'X').toString(), `${'a'.repeat(498)}Za`)
+        assert.strictEqual(new MagicString(original).overwrite(498, 999, 'Z').replace('a'.repeat(502), 'X').toString(), `${'a'.repeat(497)}Xa`)
+        assert.strictEqual(new MagicString(original).overwrite(498, 999, 'Z').replaceAll('a'.repeat(499), 'X').toString(), `${'a'.repeat(498)}Za`)
+        assert.ok(indexOf.mock.calls.length < 15, `expected a handful of indexOf calls, got ${indexOf.mock.calls.length}`)
       }
       finally {
         indexOf.mockRestore()

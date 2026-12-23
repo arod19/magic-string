@@ -166,6 +166,19 @@ function advanceRegexIndex(str: string, index: number, unicode: boolean): number
     : index + 1
 }
 
+// Next position to retry a fixed-length string search after `blocking` rejected
+// `[index, index + stringLength)`: any later occurrence reaching removed text is
+// blocked by it too, while a replacement can only be covered whole starting at
+// or before `blocking.start` and reaching `blocking.end`.
+function nextStringSearchIndex(index: number, stringLength: number, blocking: Chunk): number {
+  if (blocking.start > index && blocking.contentLength !== 0) {
+    const minCover = blocking.end - stringLength
+    if (minCover <= blocking.start)
+      return Math.max(index + 1, minCover)
+  }
+  return blocking.end
+}
+
 export class MagicString {
   declare public readonly original: string
   declare public offset: number
@@ -1650,12 +1663,15 @@ export class MagicString {
           : replacement(match[0], ...match.slice(1), index, str, match.groups)
       }
     }
+    let unicode: boolean | undefined
+    const isUnicode = (): boolean => (unicode ??= searchValue.unicode || searchValue.flags.includes('v'))
+
     // Returns -1 once a surviving match has been handled, or the index to resume
     // searching from (> match.index) when the match overlaps edited/removed content
-    const replaceMatch = (match: RegExpMatchArray, unicode: boolean): number => {
+    const replaceMatch = (match: RegExpMatchArray): number => {
       /* v8 ignore next 2 -- `match.index` is always defined for matches from `exec`/`matchAll` */
       if (match.index == null)
-        return 0
+        return -1
 
       const matched = match[0]
       const blocking = this._findBlockingChunk(match.index, match.index + matched.length)
@@ -1671,7 +1687,7 @@ export class MagicString {
           resume = match.index + Math.max(matched.length, 1)
         // A unicode regexp moves a `lastIndex` inside a surrogate pair back to the
         // start of the pair, which would find the same match again forever
-        return advanceRegexIndex(original, resume - 1, unicode)
+        return advanceRegexIndex(original, resume - 1, isUnicode())
       }
 
       const nextReplacement = getReplacement(match, match.index, original)
@@ -1702,22 +1718,21 @@ export class MagicString {
         // Clone so mutating `searchValue.lastIndex` inside a replacer cannot
         // interfere with iteration, matching `String.prototype.matchAll`.
         const regex = new RegExp(searchValue.source, searchValue.flags)
-        const unicode = regex.unicode || regex.flags.includes('v')
         let match = regex.exec(original)
         while (match !== null) {
-          const skipTo = replaceMatch(match, unicode)
+          const skipTo = replaceMatch(match)
           if (skipTo !== -1) {
             regex.lastIndex = skipTo
           }
           else if (match[0].length === 0) {
-            regex.lastIndex = advanceRegexIndex(original, regex.lastIndex, unicode)
+            regex.lastIndex = advanceRegexIndex(original, regex.lastIndex, isUnicode())
           }
           match = regex.exec(original)
         }
       }
       else {
         for (const match of original.matchAll(searchValue)) {
-          replaceMatch(match, false)
+          replaceMatch(match)
         }
       }
     }
@@ -1727,14 +1742,13 @@ export class MagicString {
       // to scanning from the next eligible position for a surviving match
       const match = original.match(searchValue)
       if (match) {
-        const unicode = searchValue.unicode || searchValue.flags.includes('v')
-        const firstSkip = replaceMatch(match, unicode)
+        const firstSkip = replaceMatch(match)
         if (firstSkip !== -1) {
           const global = new RegExp(searchValue.source, `${searchValue.flags}g`)
           global.lastIndex = firstSkip
           let next = global.exec(original)
           while (next !== null) {
-            const skipTo = replaceMatch(next, unicode)
+            const skipTo = replaceMatch(next)
             if (skipTo === -1)
               break
             global.lastIndex = skipTo
@@ -1757,11 +1771,7 @@ export class MagicString {
     while (index !== -1) {
       const blocking = this._findBlockingChunk(index, index + string.length)
       if (blocking) {
-        // any later occurrence reaching removed text is blocked by it too, while a
-        // replacement could still be covered whole from the next occurrence
-        index = original.indexOf(string, blocking.start > index && blocking.contentLength !== 0
-          ? index + 1
-          : blocking.end)
+        index = original.indexOf(string, nextStringSearchIndex(index, string.length, blocking))
         continue
       }
 
@@ -1829,11 +1839,7 @@ export class MagicString {
     while (index !== -1) {
       const blocking = this._findBlockingChunk(index, index + stringLength)
       if (blocking) {
-        // any later occurrence reaching removed text is blocked by it too, while a
-        // replacement could still be covered whole from the next occurrence
-        index = original.indexOf(string, blocking.start > index && blocking.contentLength !== 0
-          ? index + 1
-          : blocking.end)
+        index = original.indexOf(string, nextStringSearchIndex(index, stringLength, blocking))
         continue
       }
 
